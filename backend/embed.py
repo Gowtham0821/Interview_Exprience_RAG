@@ -1,7 +1,7 @@
 import ollama
-modely="qwen-embedding:0.6b"
+modely="qwen3-embedding:0.6b"
 def generate_embed(chunks):
-    text=[chunk[text] for chunk in chunks]
+    text=[chunk["text"] for chunk in chunks]
     if not text:
         return []
     resp=ollama.embed(
