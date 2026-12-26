@@ -14,12 +14,18 @@ def store_chunk(chunks,embed):
     if not chunks: return
     ids=[chunk["chunk_id"] for chunk in chunks]
     doc=[chunk["text"] for chunk in chunks]
-    met=[{
-        "source":chunk["source"],
-        "page_number":chunk["page_number"] 
-    }
-    for chunk in chunks
+    
+    met = [
+        {
+            "source": chunk["source"],
+            "page_number": chunk["page_number"],
+            "year": chunk["year"],
+            "company": chunk["company"],
+            "role": chunk["role"]
+        }
+        for chunk in chunks
     ]
+
     coll.upsert(
         ids=ids,
         documents=doc,
