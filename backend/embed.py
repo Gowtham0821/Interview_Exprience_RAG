@@ -10,3 +10,9 @@ def generate_embed(chunks):
     )
     embeddings=resp["embeddings"]
     return embeddings
+def generate_query_embed(query):
+    resp=ollama.embed(
+        model=modely,
+        input=query
+    )
+    return resp["embeddings"][0]
