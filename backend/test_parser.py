@@ -6,3 +6,7 @@ from chunk import *
 chunk=create_chunk(pages,path)
 print("\n\n\n\n Chunk data: ")
 print(chunk)
+from embed import *
+vector=generate_embed(chunk)
+print("\n\n\n Vector testing :  ")
+print(vector)
