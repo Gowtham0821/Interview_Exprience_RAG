@@ -37,3 +37,5 @@ def store_chunk(chunks,embed):
     so we use upsert() bcoz it may useful if we use an updated document
     """
     print(f"Stored {len(chunks)} chunks")
+def get_count():
+    return coll.count()
