@@ -1,17 +1,21 @@
-from chroma import coll
-from embed import generate_query_embed
+from injection.chroma import coll
+from injection.embed import generate_query_embed
+
+
 def retrieve_chunks(
-    question,
+    search_query,
     top_k=5,
     company=None,
     year=None,
     role=None
 ):
-    if not question or not question.strip():
-        raise ValueError("Question cannot be empty.")
-    query_embedding = generate_query_embed(question)
+    if not search_query or not search_query.strip():
+        raise ValueError("Search query cannot be empty.")
+
+    query_embedding = generate_query_embed(search_query)
+
     filters = {}
-    #print(query_embedding)
+
     if company:
         filters["company"] = company
 
@@ -25,6 +29,7 @@ def retrieve_chunks(
 
     if len(filters) == 1:
         where = filters
+
     elif len(filters) > 1:
         where = {
             "$and": [
@@ -32,11 +37,13 @@ def retrieve_chunks(
                 for key, value in filters.items()
             ]
         }
+
     if coll.count() == 0:
         return []
+
     results = coll.query(
         query_embeddings=[query_embedding],
-        n_results=top_k,
+        n_results=min(top_k, coll.count()),
         where=where,
         include=[
             "documents",
@@ -44,17 +51,13 @@ def retrieve_chunks(
             "distances"
         ]
     )
-    #print(results)
+
     retrieved_chunks = []
 
-    documents = results["documents"][0]
-    metadatas = results["metadatas"][0]
-    distances = results["distances"][0]
-
     for document, metadata, distance in zip(
-        documents,
-        metadatas,
-        distances
+        results["documents"][0],
+        results["metadatas"][0],
+        results["distances"][0]
     ):
         retrieved_chunks.append({
             "text": document,
@@ -63,3 +66,31 @@ def retrieve_chunks(
         })
 
     return retrieved_chunks
+
+
+def execute_retrieval_plan(agent2_output):
+
+    retrieval_results = []
+
+    for task in agent2_output["retrieval_tasks"]:
+
+        chunks = retrieve_chunks(
+            search_query=task["search_query"],
+            top_k=task.get("top_k", 5),
+            company=task.get("company"),
+            year=task.get("year"),
+            role=task.get("role")
+        )
+
+        retrieval_results.append({
+            "company": task.get("company"),
+            "year": task.get("year"),
+            "role": task.get("role"),
+            "topics": task.get("topics", []),
+            "search_query": task["search_query"],
+            "chunks": chunks
+        })
+
+    return {
+        "retrieval_results": retrieval_results
+    }
