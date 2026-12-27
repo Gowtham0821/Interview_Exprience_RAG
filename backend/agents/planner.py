@@ -38,6 +38,8 @@ Return only valid JSON in this structure:
         }
     ]
 }
+Rule:
+ If the year is specified all then create a seperate json from 2019 to 2023
 
 Include exactly one output task for each input task.
 """
