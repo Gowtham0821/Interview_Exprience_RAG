@@ -1,4 +1,4 @@
-
+"""
 import os
 import requests
 from dotenv import load_dotenv
@@ -51,3 +51,31 @@ except requests.exceptions.HTTPError as error:
 
 except requests.exceptions.RequestException as error:
     print("Request failed:", error)
+"""
+import sys
+sys.path.append("backend")
+from injection.chroma import coll
+
+print("Collection:", coll.name)
+print("Total chunks:", coll.count())
+
+# Fetch first 5 records
+data = coll.get(
+    limit=50,
+    include=["documents", "metadatas"]
+)
+
+print("\n========== DATABASE RECORDS ==========\n")
+
+for i, (doc, metadata) in enumerate(
+    zip(data["documents"], data["metadatas"]), start=1
+):
+    print(f"RECORD {i}")
+    print("Company:", metadata.get("company"))
+    print("Year:", metadata.get("year"))
+    print("Role:", metadata.get("role"))
+    print("Source:", metadata.get("source"))
+    print("Page:", metadata.get("page_number"))
+    print("Content:", doc[:500])
+    print("-" * 60)
+
