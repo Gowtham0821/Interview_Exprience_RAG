@@ -53,6 +53,9 @@ Rules:
 - Mark unrelated queries as unsupported.
 - Never invent information.
 - Return valid JSON only. No Markdown or explanations.
+Important Rule:
+
+If year is not specified then all the year section has all year
 
 Return exactly this JSON structure:
 
@@ -87,8 +90,9 @@ def understand_query(user_query):
             {"role": "user", "content": user_query}
         ],
         "temperature": 0.1,
-        "max_tokens": 1000,
-        "stream": False
+        "max_tokens": 5000,
+        "stream": False,
+        "response_format":{"type":"json_object"}
     }
 
     response = requests.post(
@@ -100,7 +104,17 @@ def understand_query(user_query):
 
     response.raise_for_status()
     #print(response.json())
-    content = response.json()["choices"][0]["message"]["content"]
+    data = response.json()
+
+    choice = data["choices"][0]
+    message = choice["message"]
+    content = message.get("content")
+
+    if not content:
+        raise ValueError(
+        f"Empty model response. "
+        f"Finish reason: {choice.get('finish_reason')}"
+        )
 
     return json.loads(content)
 
