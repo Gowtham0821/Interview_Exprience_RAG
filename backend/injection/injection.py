@@ -1,61 +1,74 @@
+"""Explicit PDF ingestion. Preview changes before passing --apply."""
+import argparse
 from pathlib import Path
-from parser import create_text
-from embed import generate_embed
-from chroma import *
-from chunk import  create_chunk
-BASE_DIR=Path(__file__).resolve().parent.parent
-DOC_DIR=BASE_DIR/"Interview Experiences" #you can add your own knowledge document
-BATCH_SIZE=32
-def extract_meta(path):
-    rel_path=path.relative_to(DOC_DIR)
-    parts=rel_path.parts
-    if len(parts)==2: raise ValueError(f"Missing year folder {rel_path}")
-    if len(parts)==3:
-        year,company,filename=parts
-        role="Not specified"
-    elif len(parts)==4:
-        year,company,role,filename=parts
-    else:
-        raise ValueError(f"Unexpected structure : {rel_path}")
+
+from backend.config import ROOT
+from backend.injection.chroma import collection, store_chunk
+from backend.injection.chunk import create_chunk
+from backend.injection.embed import generate_embed
+from backend.injection.parser import create_text
+
+DOC_DIR = ROOT / "Interview Expreiences"
+BATCH_SIZE = 32
+
+
+def extract_meta(path, root=DOC_DIR):
+    relative = path.relative_to(root)
+    if len(relative.parts) not in (3, 4):
+        raise ValueError("Expected year/company/[role/]file.pdf")
+    year, company, *rest = relative.parts
+    if not (len(year) == 4 and year.isdecimal()):
+        raise ValueError("Expected a four-digit year folder")
     return {
         "year": year,
         "company": company,
-        "role": role,
-        "source": rel_path.as_posix()
+        "role": rest[0] if len(rest) == 2 else "Not specified",
+        "source": relative.as_posix(),
     }
-def ingest_document():
-    pdf_files=sorted(DOC_DIR.rglob("*.pdf"))
-    if not pdf_files:
-        print("No PDF files found.")
-        return
 
-    print(f"Found {len(pdf_files)} PDF files.")
 
-    total_chunks = 0
-    for path in pdf_files:
-        try:
-            met=extract_meta(path)
-            pages=create_text(str(path))
-            if not pages: continue
-            chunks=create_chunk(pages,source=met["source"])
-            for chunk in chunks:
-                chunk.update({
-                    "year":met["year"],
-                    "company":met["company"],
-                    "role":met["role"]
-                })
-            if not chunks: continue
-            for start in range(0,len(chunks),BATCH_SIZE):
-                batch=chunks[start:start+BATCH_SIZE]
-                em=generate_embed(batch)
-                store_chunk(batch,em)
-        except Exception as error:
-            print(f"Failed {path} : {error}")
+def ingest_document(root=DOC_DIR, *, apply=False):
+    target = collection()
+    known = target.get(include=["documents", "metadatas"])
+    ids = set(known["ids"])
+    existing = {
+        (meta.get("source", "").replace(chr(92), "/"), meta.get("page_number"), document)
+        for meta, document in zip(known["metadatas"], known["documents"])
+        if meta
+    }
+    if not root.is_dir():
+        raise ValueError("PDF root does not exist")
+    pending = stored = failures = 0
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.suffix.lower() != ".pdf":
             continue
-    print("\nINGESTION SUMMARY ")
-    print(f"Total PDFs discovered: {len(pdf_files)}")
-    print(f"Total chunks stored: {total_chunks}")
-    print(f"Total records in ChromaDB: {get_count()}")
-if __name__=="__main__":
-    ingest_document()
+        try:
+            metadata = extract_meta(path, root)
+            chunks = create_chunk(create_text(path), source=metadata["source"])
+            unique = []
+            for chunk in chunks:
+                key = (chunk["source"], chunk["page_number"], chunk["text"])
+                if chunk["chunk_id"] in ids or key in existing:
+                    continue
+                unique.append(chunk | metadata)
+                ids.add(chunk["chunk_id"])
+                existing.add(key)
+            pending += len(unique)
+            if apply:
+                for start in range(0, len(unique), BATCH_SIZE):
+                    batch = unique[start:start + BATCH_SIZE]
+                    store_chunk(batch, generate_embed(batch), target)
+                    stored += len(batch)
+        except Exception as error:
+            failures += 1
+            print(f"Could not process {path.relative_to(root)} ({type(error).__name__})")
+    print(f"New chunks found: {pending}. Stored: {stored}. Failed PDFs: {failures}.")
+    return failures
 
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=DOC_DIR)
+    parser.add_argument("--apply", action="store_true")
+    args = parser.parse_args()
+    raise SystemExit(bool(ingest_document(args.root, apply=args.apply)))

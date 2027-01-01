@@ -1,5 +1,13 @@
 .env
+!.env.example
 venv/
-backend/__pycache__/
+.venv/
+__pycache__/
+.pytest_cache/
 chroma_db/
+Interview Expreiences/
+Interview Experiences/
 Interview Expreriences/
+interview_experience/
+scraped/
+backend/__pycache__

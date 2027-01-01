@@ -1,35 +1,43 @@
-
-<!DOCTYPE html>
-<html>
+<!doctype html>
+<html lang="en">
 <head>
-    <title>Simple RAG Application</title>
-    <link rel="stylesheet" href="style.css">
-    <script src="script.js" defer></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Interview Archive</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/script.js" defer></script>
 </head>
-
 <body>
-    <div class="app_con">
-
-        <header class="header">
-            <h2>Simple RAG Chat</h2>
-        </header>
-
-        <div class="chat" id="chat">
-            <div class="msg_bot">
-                <p>Hi! How can I help you?</p>
-            </div>
+  <header class="topbar">
+    <a class="brand" href="/">Interview Archive</a>
+    <button type="button" id="clear" class="quiet">Clear chat</button>
+  </header>
+  <main>
+    <section id="chat" aria-label="Conversation" aria-live="polite">
+      <div id="welcome">
+        <h1>Prepare with past interviews</h1>
+        <p>Ask about coding topics, interview rounds, or how candidate experiences differ by company, role, or year.</p>
+        <div class="examples" aria-label="Example questions">
+          <button type="button" data-example="What topics were asked in KLA coding rounds?">KLA coding topics</button>
+          <button type="button" data-example="How did SLB’s selection process vary across years?">SLB across years</button>
+          <button type="button" data-example="Which companies asked dynamic programming questions?">Dynamic programming</button>
         </div>
-
-        <div class="inp">
-            <textarea
-                id="userQuery"
-                rows="1"
-                placeholder="Ask anything...">
-            </textarea>
-
-            <button onclick="send()">Send</button>
-        </div>
-
-    </div>
+      </div>
+    </section>
+    <form id="composer">
+      <label class="visually-hidden" for="question">Interview question</label>
+      <div class="input-row">
+        <textarea id="question" name="question" rows="2" maxlength="1200"
+                  placeholder="Ask about an interview experience…" required></textarea>
+        <button id="send" type="submit">Send</button>
+      </div>
+      <label class="consent">
+        <input id="consent" type="checkbox">
+        Allow NVIDIA to process my question for search planning.
+      </label>
+      <p class="hint">Retrieved reports and chat history stay on this computer. Include the relevant details in follow-up questions.</p>
+      <p id="form-status" role="status" hidden></p>
+    </form>
+  </main>
 </body>
 </html>

@@ -1,129 +1,77 @@
+import re
 
-import os
-import json
-import requests
-from dotenv import load_dotenv
+from backend.agents.cloud import InvalidAgentResponse, complete
+from backend.state import QueryUnderstanding, ReadyQuery
 
-load_dotenv()
-
-API_KEY = os.getenv("NVIDIA_API_KEY")
-
-URL = "https://integrate.api.nvidia.com/v1/chat/completions"
-
-MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
-
-
-
-SYSTEM_PROMPT = """
-You are a Query Understanding Agent for a college internship
-interview-experience RAG application.
-
-Understand the user's query and extract its intent and filters.
-Do not answer the question or retrieve documents.
-
-Supported intents:
-- factual
-- company_summary
-- comparison
-- year_analysis
-- topic_analysis
-- preparation_guidance
-- process_analysis
-- dataset_overview
-
-Rules:
-- Extract explicitly mentioned companies, years and roles.
-- Extract topics such as DSA, OOP, DBMS, OS, CN and aptitude.
-- Identify relative periods like "last 5 years" or "previous 3 years".
-- Store relative periods in relative_period (e.g. "last_5_years").
-- Use null if no relative period is mentioned.
-- Do not assume unspecified companies or years mean all.
-- scope must be one of:
-  specified_entities, all_companies, dataset_wide, unspecified.
-- Use all_companies only when explicitly requested.
-- Use dataset_wide for questions about the entire dataset.
-- comparison_dimensions can contain:
-  company, year, role, topic.
-- Set requires_prediction to true when the user asks
-  for a future prediction based on historical data.
-- Otherwise, set requires_prediction to false.
-- status must be one of:
-  ready, clarification_required, unsupported.
-- Ask for clarification only when essential information is missing.
-- Mark unrelated queries as unsupported.
-- Never invent information.
-- Return valid JSON only. No Markdown or explanations.
-Important Rule:
-
-If year is not specified then all the year section has all year
-
-Return exactly this JSON structure:
-
-{
-    "intent": "",
-    "companies": [],
-    "years": [],
-    "relative_period": null,
-    "roles": [],
-    "topics": [],
-    "scope": "",
-    "comparison_dimensions": [],
-    "requires_prediction": false,
-    "status": "",
-    "clarification_question": null
+INTENTS = {
+    "factual", "company_summary", "comparison", "year_analysis", "topic_analysis",
+    "preparation_guidance", "process_analysis", "dataset_overview",
 }
+ARRAY_FIELDS = ("companies", "years", "roles", "topics", "comparison_dimensions")
+QUERY_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["intent", "status", "relative_period", "requires_prediction", *ARRAY_FIELDS],
+    "properties": {
+        "intent": {"type": "string", "enum": sorted(INTENTS)},
+        "status": {"type": "string", "enum": ["ready", "clarification_required", "unsupported"]},
+        "relative_period": {"type": ["string", "null"]},
+        "requires_prediction": {"type": "boolean"},
+        **{field: {"type": "array", "items": {"type": "string"}} for field in ARRAY_FIELDS},
+    },
+}
+SYSTEM_PROMPT = """
+Classify a student question about historical internship or placement interviews.
+Return a JSON object with intent (factual, company_summary, comparison, year_analysis,
+topic_analysis, preparation_guidance, process_analysis, dataset_overview), companies,
+years, roles, topics (arrays of strings), comparison_dimensions (array of company,
+year, role or topic), relative_period (null or last_N_years), requires_prediction
+(boolean) and status (ready, clarification_required, unsupported).
+Extract only filters the student specified. General topics such as software
+development or coding are not role filters. Absent years must be an empty array.
+For an inclusive year range, list each calendar year in it, up to 12.
+For all years, previous years (without a specific duration), or across years use
+comparison_dimensions containing year.
+An unnamed company is fine for a topic search. Require clarification for unresolved
+references or an unspecified entity essential to a company-specific question.
+Use unsupported for unrelated questions. Do not answer the question.
 """
 
 
+def labels(data, name, limit=12):
+    values = data.get(name)
+    if not isinstance(values, list) or len(values) > limit or not all(
+        isinstance(value, str) and 0 < len(value.strip()) <= 100 for value in values
+    ):
+        raise InvalidAgentResponse(f"Invalid {name}")
+    return list(dict.fromkeys(value.strip() for value in values))
 
-def understand_query(user_query):
 
-    headers = {
-        "Authorization": f"Bearer {API_KEY}",
-        "Content-Type": "application/json"
+def understand_query(user_query: str) -> QueryUnderstanding:
+    data = complete(SYSTEM_PROMPT, user_query, schema=QUERY_SCHEMA)
+    intent, status = data.get("intent"), data.get("status")
+    if not isinstance(status, str) or status not in ("ready", "clarification_required", "unsupported"):
+        raise InvalidAgentResponse("Invalid query status")
+    if status != "ready":
+        return {"status": status}
+    if not isinstance(intent, str) or intent not in INTENTS:
+        raise InvalidAgentResponse("Invalid intent")
+    years = labels(data, "years")
+    if not all(re.fullmatch(r"[12][0-9]{3}", year) for year in years):
+        raise InvalidAgentResponse("Invalid year filter")
+    dimensions = labels(data, "comparison_dimensions")
+    if set(dimensions) - {"company", "year", "role", "topic"}:
+        raise InvalidAgentResponse("Invalid comparison dimension")
+    period = data.get("relative_period")
+    if period is not None and (
+        not isinstance(period, str) or not re.fullmatch(r"last_([1-9][0-9]?)_years", period)
+    ):
+        raise InvalidAgentResponse("Invalid relative period")
+    prediction = data.get("requires_prediction")
+    if not isinstance(prediction, bool):
+        raise InvalidAgentResponse("Invalid prediction flag")
+    result: ReadyQuery = {
+        "intent": intent, "status": status, "relative_period": period,
+        "requires_prediction": prediction, "years": years, "comparison_dimensions": dimensions,
+        "companies": labels(data, "companies"), "roles": labels(data, "roles"), "topics": labels(data, "topics"),
     }
-
-    payload = {
-        "model": MODEL,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_query}
-        ],
-        "temperature": 0.1,
-        "max_tokens": 5000,
-        "stream": False,
-        "response_format":{"type":"json_object"}
-    }
-
-    response = requests.post(
-        URL,
-        headers=headers,
-        json=payload,
-        timeout=180
-    )
-
-    response.raise_for_status()
-    #print(response.json())
-    data = response.json()
-
-    choice = data["choices"][0]
-    message = choice["message"]
-    content = message.get("content")
-
-    if not content:
-        raise ValueError(
-        f"Empty model response. "
-        f"Finish reason: {choice.get('finish_reason')}"
-        )
-
-    return json.loads(content)
-
-
-if __name__ == "__main__":
-
-    query = input("Enter query: ")
-
-    #understand_query(query)
-    result = understand_query(query)
-
-    print(json.dumps(result, indent=4))
+    return result

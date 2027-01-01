@@ -1,120 +1,69 @@
-
-import os
 import json
-import requests
-from dotenv import load_dotenv
-from query import understand_query
+from datetime import date
+from itertools import product
 
-load_dotenv()
-
-API_KEY = os.getenv("NVIDIA_API_KEY")
-
-URL = "https://integrate.api.nvidia.com/v1/chat/completions"
-MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
-
+from backend.agents.cloud import InvalidAgentResponse, complete
+from backend.config import MAX_TASKS
+from backend.state import QueryUnderstanding, RetrievalPlan, RetrievalTask
 
 SYSTEM_PROMPT = """
-You are a retrieval planning agent for an internship
-interview-experience RAG application.
-
-Generate one semantic search query for each retrieval task.
-
-Use the user's question and task metadata to create
-specific, relevant search queries.
-
-Do not invent companies, years, roles or topics.
-Do not change the provided task metadata.
-
-Return only valid JSON in this structure:
-
-{
-    "retrieval_tasks": [
-        {
-            "company": null,
-            "year": null,
-            "role": null,
-            "topics": [],
-            "search_query": ""
-        }
-    ]
+Write concise semantic search queries for historical interview reports. Return
+a JSON object with a search_queries array of strings, one per slot, in input order.
+Focus each search on the question and the supplied filters. Do not answer the student.
+"""
+PLAN_SCHEMA = {
+    "type": "object", "required": ["search_queries"], "additionalProperties": False,
+    "properties": {"search_queries": {"type": "array", "items": {"type": "string"}}},
 }
-Rule:
- If the year is specified all then create a seperate json from 2019 to 2023
-
-Include exactly one output task for each input task.
-"""
 
 
-def plan_retrieval(user_query, query_plan, top_k=5):
+class ScopeTooBroad(ValueError):
+    """A request needs more groups than can fit in one answer."""
 
+
+def plan_retrieval(
+    user_query: str, query_plan: QueryUnderstanding, indexed_years: list[str], top_k: int = 5
+) -> RetrievalPlan:
     if query_plan["status"] != "ready":
-        return []
+        return {"retrieval_tasks": []}
+    years = query_plan["years"]
+    if not years and query_plan["relative_period"]:
+        duration = int(query_plan["relative_period"].split("_")[1])
+        current = date.today().year
+        first = current - duration + 1
+        years = [year for year in indexed_years if first <= int(year) <= current]
+        if not years:
+            return {"retrieval_tasks": [], "outside_period": True}
 
-    companies = query_plan["companies"] or [None]
-    years = query_plan["years"] or [None]
-    roles = query_plan["roles"] or [None]
-    topics = query_plan["topics"]
-    input_tasks = []
-
-    for company in companies:
-        for year in years:
-            for role in roles:
-                input_tasks.append({
-                    "company": company,
-                    "year": year,
-                    "role": role,
-                    "topics": topics
-                })
-
-    user_message = f"""
-User question:
-{user_query}
-
-Input retrieval tasks:
-{json.dumps(input_tasks)}
-"""
-
-    headers = {
-        "Authorization": f"Bearer {API_KEY}",
-        "Content-Type": "application/json"
-    }
-
-    payload = {
-        "model": MODEL,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_message}
-        ],
-        "temperature": 0.1,
-        "max_tokens": 1200,
-        "stream": False
-    }
-
-    response = requests.post(
-        URL,
-        headers=headers,
-        json=payload,
-        timeout=180
+    expand_years = not years and (
+        "year" in query_plan["comparison_dimensions"] or query_plan["intent"] == "year_analysis"
     )
-
-    response.raise_for_status()
-
-    content = response.json()["choices"][0]["message"]["content"]
-
-    result = json.loads(content)
-
-    for task in result["retrieval_tasks"]:
-        task["top_k"] = top_k
-
-    return result
-
-
-if __name__ == "__main__":
-
-    user_query = input("Enter query: ")
-
-    query_plan = understand_query(user_query)
-
-    result = plan_retrieval(user_query, query_plan)
-
-    print(json.dumps(result, indent=4))
+    companies = query_plan["companies"] or [None]
+    roles = query_plan["roles"] or [None]
+    if len(companies) * len(roles) * max(1, len(indexed_years) if expand_years else len(years)) > MAX_TASKS:
+        raise ScopeTooBroad("Please narrow the companies, years, or roles in your question.")
+    topics = query_plan["topics"]
+    # Indexed labels and years inferred from the local collection stay local.
+    cloud_years = query_plan["years"] or [None]
+    slots = [
+        {"company": company, "year": year, "role": role, "topics": topics}
+        for company, year, role in product(companies, cloud_years, roles)
+    ]
+    response = complete(
+        SYSTEM_PROMPT, json.dumps({"question": user_query, "slots": slots}), schema=PLAN_SCHEMA
+    )
+    searches = response.get("search_queries")
+    if not isinstance(searches, list) or len(searches) != len(slots) or not all(
+        isinstance(search, str) and 0 < len(search.strip()) <= 500 for search in searches
+    ):
+        raise InvalidAgentResponse("Invalid retrieval search queries")
+    local_years = (indexed_years if expand_years else years) or [None]
+    tasks: list[RetrievalTask] = [
+        {
+            "company": slot["company"], "year": year, "role": slot["role"], "topics": topics,
+            "search_query": search.strip(), "top_k": top_k,
+        }
+        for slot, search in zip(slots, searches)
+        for year in ((slot["year"],) if slot["year"] else local_years)
+    ]
+    return {"retrieval_tasks": tasks}
